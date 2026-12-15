@@ -1,0 +1,21 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      // An installed package name, or the absolute path of a built checkout.
+      "package": "opencode-agent-controls",
+      "options": {
+        // Advertise only the skills a project enables, unless its own file sets a default.
+        "skills": { "default": "hidden" },
+        // The agent /subagent starts when the command names none, and how many generations
+        // of subagents may start: keep it equal to OpenCode's "experimental.subagent_depth".
+        "subagent": { "agent": "general", "depth": 1 },
+      },
+    },
+  ],
+  "permissions": [
+    // Ask before any subagent runs on an Opus model; never use this provider for subagents.
+    { "action": "subagent_model", "resource": "anthropic/claude-opus-*", "effect": "ask" },
+    { "action": "subagent_model", "resource": "openrouter/*", "effect": "deny" },
+  ],
+}

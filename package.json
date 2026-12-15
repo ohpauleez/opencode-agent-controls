@@ -1,0 +1,59 @@
+{
+  "name": "opencode-agent-controls",
+  "version": "0.1.0",
+  "description": "OpenCode V2 controls: choose which skills are advertised per project, and start subagents on other models with a model policy",
+  "license": "Apache-2.0",
+  "type": "module",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "skills",
+    "subagents",
+    "models"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./server": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./tui": {
+      "types": "./dist/tui.d.ts",
+      "import": "./dist/tui.js"
+    },
+    "./rpc": {
+      "types": "./dist/rpc.d.ts",
+      "import": "./dist/rpc.js"
+    }
+  },
+  "bin": {
+    "agent-controls": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "examples",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "node scripts/clean.mjs && tsc",
+    "check": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.4.4"
+  },
+  "devDependencies": {
+    "@opencode/cli": "2.4.4",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
