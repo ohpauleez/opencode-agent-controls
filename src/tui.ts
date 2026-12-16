@@ -1,13 +1,19 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { showFeedback } from "./feedback.js"
 import { AgentControls } from "./rpc.js"
+import { setupPicker } from "./subagent/picker.js"
 
 export default Plugin.define({
   id: "agent-controls.tui",
-  /** Subscribe during setup; unloading disposes the listener. No model work is scheduled. */
+  /** Local picker and live feedback; neither schedules model work. */
   setup(ctx) {
-    return ctx.client.rpc(AgentControls).events.on("status", (event) => {
+    const stopPicker = setupPicker(ctx)
+    const stopFeedback = ctx.client.rpc(AgentControls).events.on("status", (event) => {
       void showFeedback(ctx, event)
     })
+    return () => {
+      stopPicker()
+      stopFeedback()
+    }
   },
 })

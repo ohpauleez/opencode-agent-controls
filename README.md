@@ -130,6 +130,26 @@ The terminal can't see which skills are installed, so it doesn't check IDs, and
 
 ## Subagents on other models
 
+In the TUI, submit `/subagent` without arguments to open a searchable model
+picker. Choose a model with Enter or a click; the composer is filled with
+`/subagent provider/model `, focused at the end, so you can continue typing an
+optional `@agent` and your prompt. Escape cancels the picker and leaves
+`/subagent ` ready for manual model entry. If slash autocomplete is open, Enter
+first completes the command; submit it again to open the picker. Your configured
+submit key works too.
+
+The picker lists enabled chat models with tool support, grouped by provider.
+It picks a model only: to use a variant, append `#variant` to the model reference
+before its trailing space. Picking a model does not launch anything, request
+permission, or change the parent's model. Finish the prompt and submit it to
+launch the subagent, with the usual checks below. Attachments stay in the draft.
+If no suitable models are available, a notice is shown and the command stays in
+the composer. Nothing is remembered between picker invocations.
+
+Commands with arguments work as before, and `/subagent help` shows usage.
+The picker is TUI-only; a bare command through the HTTP API still shows usage
+through the status event.
+
 ```text
 /subagent openai/gpt-6.1-sol#high Review the auth flow for token leaks
 /subagent anthropic/claude-haiku-5-5 @explore Map where request timeouts are configured
@@ -288,7 +308,9 @@ The tests cover:
 - `/subagent` parsing, attachments, validation, the depth limit, permission
   order, failed launches, and the model policy at each point it applies, against
   a simulated context;
-- TUI feedback filtering, and the packed npm tarball with its CLI.
+- TUI feedback filtering, and the packed npm tarball with its CLI;
+- the TUI model picker's matching, model filtering and search, cancellation,
+  draft safety, and cleanup against a simulated context.
 
 A native smoke test then starts an isolated OpenCode server (the pinned
 `@opencode/cli` development dependency, or `OPENCODE_BIN`), with Code Mode
@@ -306,6 +328,12 @@ plugin. For subagents it checks:
 - that denied models are stopped for an agent's configured model and for Code
   Mode's `agent()`.
 
+A separate native TUI test runs the pinned CLI in an isolated POSIX
+pseudo-terminal. It checks Enter and remapped submit keys, slash autocomplete,
+Escape, keyboard and mouse model selection, focus and cursor restoration, and
+launching a completed prompt with a file attached. It uses the same scripted
+model server, with no credentials or real model calls. This test requires
+Python 3 and a POSIX platform and is skipped when they are unavailable.
+
 Fixture skills are written at test time, so the repository contains no
 `SKILL.md` files.
-

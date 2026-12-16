@@ -36,8 +36,7 @@
     "dist",
     "examples",
     "README.md",
-    "LICENSE",
-    "NOTICE"
+    "LICENSE"
   ],
   "scripts": {
     "build": "node scripts/clean.mjs && tsc",
@@ -51,6 +50,7 @@
   "devDependencies": {
     "@opencode/cli": "2.4.4",
     "@types/node": "^22.0.0",
+    "solid-js": "1.9.17",
     "typescript": "^5.9.3"
   },
   "engines": {

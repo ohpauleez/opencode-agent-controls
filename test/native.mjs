@@ -30,7 +30,7 @@ async function skillFile(directory, id, extra = "") {
  * replies with text, except that a user message "CALL <tool> <json>" gets that
  * tool call. No real provider is used.
  */
-async function fakeModels(t) {
+export async function fakeModels(t) {
   const requests = []
   const server = createServer(async (request, response) => {
     let body = ""

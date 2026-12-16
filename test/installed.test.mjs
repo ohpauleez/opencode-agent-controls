@@ -34,7 +34,7 @@ test("the npm tarball installs a loadable plugin and a working CLI", { timeout: 
   const { stdout } = await execute("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", dir], { cwd: root })
   const pack = JSON.parse(stdout)[0]
   assert.deepEqual(pack.files.map((file) => file.path).filter((path) => !path.startsWith("dist/")).sort(), [
-    "LICENSE", "NOTICE", "README.md", "examples/opencode.jsonc", "package.json",
+    "LICENSE", "README.md", "examples/opencode.jsonc", "package.json",
   ])
   const install = join(dir, "installed")
   await mkdir(install)
