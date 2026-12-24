@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { promisify } from "node:util"
@@ -49,19 +49,26 @@ test("the npm tarball installs a loadable plugin and a working CLI", { timeout: 
   await mkdir(projectDir)
   const cli = join(install, "node_modules", ".bin", "agent-controls")
   const run = (...args) => execute(cli, ["--project", projectDir, "skills", ...args])
-  assert.match((await run("list")).stdout, /Default: not set.*\nEnabled: none\nDisabled: none/)
-  await run("default", "hidden")
+  assert.match((await run("list")).stdout, /Default: not set.*\nEnabled: none\nListable: none\nDisabled: none/)
+  await run("default", "listable")
   await run("enable", "find-literature", "team:deploy")
+  await run("listable", "literature-report", "team:deploy")
   await run("disable", "workspace")
-  assert.match((await run("list")).stdout, /Default: hidden\nEnabled: find-literature, team:deploy\nDisabled: workspace/)
+  assert.match((await run("list")).stdout, /Default: listable\nEnabled: find-literature\nListable: literature-report, team:deploy\nDisabled: workspace/)
   await run("unset", "team:deploy")
-  assert.deepEqual(JSON.parse(await readFile(join(projectDir, ".opencode", "agent-controls.json"), "utf8")), { skills: { default: "hidden", enabled: ["find-literature"], disabled: ["workspace"] } })
+  assert.deepEqual(JSON.parse(await readFile(join(projectDir, ".opencode", "agent-controls.json"), "utf8")), {
+    skills: { default: "listable", enabled: ["find-literature"], listable: ["literature-report"], disabled: ["workspace"] },
+  })
   await assert.rejects(run("enable"), /at least one skill ID/)
+  await assert.rejects(run("listable"), /at least one skill ID/)
+  await assert.rejects(run("default", "visible"), /"native", "listable", or "hidden"/)
   await assert.rejects(run("enable-bundle", "x"), /Unknown command/)
   await assert.rejects(execute(cli, ["subagent", "x"]), /Unknown area: subagent/)
+  await writeFile(join(projectDir, ".opencode", "agent-controls.json"), '{"skills":{"default":"hidden","enabled":["legacy"],"disabled":[]}}\n')
+  assert.match((await run("list")).stdout, /Default: hidden\nEnabled: legacy\nListable: none\nDisabled: none/)
   await run("reset")
-  assert.match((await run("list")).stdout, /Enabled: none\nDisabled: none/)
-  assert.match((await execute(cli, ["--help"])).stdout, /^Usage: agent-controls \[--project DIRECTORY\] skills <command>/)
+  assert.match((await run("list")).stdout, /Enabled: none\nListable: none\nDisabled: none/)
+  assert.match((await execute(cli, ["--help"])).stdout, /^Usage: agent-controls \[--project DIRECTORY\] skills <command>[\s\S]*listable ID\.\.\.[\s\S]*default native\|listable\|hidden/)
   assert.match((await execute(cli, ["skills"])).stdout, /^Usage: agent-controls/)
 
   await t.test("real OpenCode V2: skills, subagents and the model policy", { timeout: 300_000 }, async (t) => {

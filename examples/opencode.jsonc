@@ -5,7 +5,7 @@
       // An installed package name, or the absolute path of a built checkout.
       "package": "opencode-agent-controls",
       "options": {
-        // Advertise only the skills a project enables, unless its own file sets a default.
+        // Choose "native", "listable", or "hidden" unless the project's own file sets a default.
         "skills": { "default": "hidden" },
         // The agent /subagent starts when the command names none, and how many generations
         // of subagents may start: keep it equal to OpenCode's "experimental.subagent_depth".

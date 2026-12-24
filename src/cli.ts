@@ -35,7 +35,7 @@ async function main(): Promise<void> {
     selection = await updateSelection(path, (current) => changeSelection(current, action, rest))
   }
   console.log(describeFile(selection, path))
-  if (action !== "list") console.log("OpenCode applies file changes at the next prompt or /skill-toggle command.")
+  if (action !== "list") console.log("OpenCode applies file changes at the next prompt, /skill-toggle command, or list_additional_skills call.")
 }
 
 main().catch((error) => {

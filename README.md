@@ -56,15 +56,38 @@ directories (`.opencode/skills`, `.agents/skills`, `.claude/skills`,
 `~/.config/opencode/skills`), `skills` config entries, MCP skills and skills
 added by other plugins.
 
-A hidden skill stays registered. The model doesn't see it in its list of
-available skills, but you can still load it by exact ID: mention `@skill-id` in a
+Each skill falls into one of three tiers:
+
+- **Enabled (`enabled`):** advertised to the model in `<available_skills>` (when
+  it has a description and the agent's permissions allow it), even if its own
+  frontmatter sets `opencode/autoinvoke: false`.
+- **Listable (`listable`):** hidden from `<available_skills>`, but discoverable
+  on demand through the `list_additional_skills` direct tool (with an optional
+  `query` filter). Explicit `listable` overrides a skill's own
+  `opencode/autoinvoke: false`, while `default listable` only makes
+  natively-visible, described skills listable.
+- **Disabled (`disabled`):** hidden from `<available_skills>` and excluded from
+  `list_additional_skills`.
+
+A hidden skill stays registered. The model doesn't see it in `<available_skills>`,
+but you can still load it by exact ID when permitted: mention `@skill-id` in a
 prompt, or ask the agent to load that ID with the `skill` tool.
+
+When at least one registry-level listable candidate exists in the location, the
+plugin exposes the direct tool `list_additional_skills({ query? })`. When none
+exist, the tool is omitted so projects not using `listable` pay no extra tool
+tokens. Calling `list_additional_skills` filters out skills denied by the
+calling agent's or session's `skill` permissions (without revealing denied IDs,
+descriptions, or counts); skills with `ask` permissions remain discoverable
+without prompting until the agent actually loads one.
 
 ```text
 /skill-toggle list
 /skill-toggle disable workspace
 /skill-toggle enable find-literature semantic-scholar
+/skill-toggle listable literature-report
 /skill-toggle unset workspace
+/skill-toggle default listable
 /skill-toggle default hidden
 /skill-toggle reset
 /skill-toggle help
@@ -72,17 +95,19 @@ prompt, or ask the agent to load that ID with the `skill` tool.
 
 | Command | Effect |
 |---|---|
-| `list` (or no command) | Every installed skill, whether it is advertised, and why |
+| `list` (or no command) | Every installed skill, its registry status (`advertised`, `listable`, or `hidden`), and why |
 | `enable ID...` | Advertise skills, even ones whose own frontmatter hides them |
-| `disable ID...` | Hide skills; they stay callable by exact ID |
+| `listable ID...` | Hide skills from `<available_skills>`, but make them discoverable via `list_additional_skills` |
+| `disable ID...` | Hide skills and exclude them from discovery; they stay callable by exact ID when permitted |
 | `unset ID...` | Remove skills' overrides so the default applies |
-| `default native` | Every skill without an override keeps its own setting |
-| `default hidden` | Only enabled skills are advertised |
+| `default native` | Every skill without an override keeps its own setting; nothing is listable unless explicitly in `listable` |
+| `default listable` | Hide non-overridden skills from `<available_skills>`, and make natively-visible, described ones listable |
+| `default hidden` | Hide non-overridden skills from both `<available_skills>` and `list_additional_skills` |
 | `reset` | Remove the default and every override |
 
-`enable` and `disable` reject IDs that aren't installed. Replies appear in a
-dialog without starting a model turn; close it with Escape. Changes apply to the
-next model step, including in ongoing conversations.
+`enable`, `listable`, and `disable` reject IDs that aren't installed. Replies
+appear in a dialog without starting a model turn; close it with Escape. Changes
+apply to the next model step, including in ongoing conversations.
 
 ### The project file
 
@@ -94,24 +119,27 @@ from the project root.
 ```json
 {
   "skills": {
-    "default": "hidden",
+    "default": "listable",
     "enabled": ["find-literature", "semantic-scholar"],
-    "disabled": []
+    "listable": [],
+    "disabled": ["workspace"]
   }
 }
 ```
 
 - Every field is optional. Without a file, or with `default` left out, every
   skill keeps its own setting, so installing the plugin changes nothing.
-- `disabled` beats `enabled`, which beats `default`. The file's `default` beats
-  the `skills.default` plugin option.
+- Precedence for overlapping entries: `disabled` beats `enabled`, which beats
+  `listable`, which beats `default`. The file's `default` beats the
+  `skills.default` plugin option.
 - IDs are exact and case-sensitive, including MCP skills such as `team:deploy`.
   IDs of skills that are no longer installed are kept, and `list` shows them as
-  `missing`.
+  `missing` (deduplicated across arrays).
 - Commands write the file atomically. Edits made outside OpenCode apply at the
-  next prompt or `/skill-toggle` command. If the file is invalid, the previous
-  settings stay in effect, each session's next prompt reports the problem, and
-  commands refuse to change the file until it is fixed.
+  next admitted user prompt, `/skill-toggle` command, or `list_additional_skills`
+  call. If the file is invalid, the previous settings stay in effect, each
+  session's next prompt reports the problem, and commands refuse to change the
+  file until it is fixed.
 - `/skill-toggle` and the terminal command below apply each change to the file as
   it is at that moment, under a lock (`agent-controls.json.lock`), so changes made
   at the same time by OpenCode and the terminal are all kept. Editing the file by
@@ -248,19 +276,38 @@ subagents. The check on child sessions relies on OpenCode's experimental
 ## Behavior and limits
 
 - **Visibility is not permission.** Skill visibility only sets each skill's
-  `autoinvoke` flag. A `skill` permission of `deny` also hides a skill and blocks
-  loading it, and `list` doesn't account for permissions. Use `disable` rather
-  than a deny rule for skills you still want to load by hand.
+  `autoinvoke` flag and determines registry-level discovery candidates. Native
+  suppression (`opencode/autoinvoke: false`) can be explicitly overridden by
+  `enable` or `listable`, but OpenCode `skill` permissions and managed policies
+  cannot. `/skill-toggle list` reports registry-level statuses (`advertised`,
+  `listable`, `hidden`), not per-agent permission results. When the model calls
+  `list_additional_skills`, candidates denied by the calling agent's or
+  session's `skill` rules are omitted (without exposing denied IDs,
+  descriptions, or counts); `ask` rules remain discoverable without prompting,
+  and OpenCode still enforces all `skill` permissions, `tool.use` policies, and
+  MCP digest-specific rules when a skill is loaded. Use `disable` rather than a
+  deny rule for skills you still want to load by hand.
+- **Location-wide tool exposure.** `list_additional_skills` is registered for
+  the location whenever at least one registry-level listable candidate exists,
+  independent of any single session's permissions. If a particular agent or
+  session has permissions that deny every candidate, the tool remains
+  registered for the location and returns a generic empty message for that
+  caller.
+- **Refresh boundaries.** External edits to `.opencode/agent-controls.json`
+  apply at the next admitted user prompt, `/skill-toggle` command, or
+  `list_additional_skills` call — not before every model step or
+  background-result wake-up.
 - **Disabling doesn't erase context.** Instructions from a skill that was already
   loaded stay in the conversation, and earlier messages may still describe a
   skill that is now hidden. Start a new session for a clean context.
 - **Ordering.** OpenCode replays skill transforms in registration order, and it
   registers skill directories, config sources and MCP skills after user plugins
-  load. When the plugin finds a skill that was added or changed after its
-  transform, it registers that transform again so it comes last. It checks
-  before each prompt and command, and when OpenCode reports a skill update. A
-  plugin that edits skills after this one, and also moves itself last, would
-  conflict with it.
+  load. When the plugin observes an external rebuild or a skill added or changed
+  after its transform, it moves its transform last so it captures the true
+  pre-selection native state. It checks at startup, before each admitted prompt,
+  on commands and discovery-tool calls, and when OpenCode reports a skill
+  update. A plugin that edits skills after this one, and also moves itself last,
+  would conflict with it.
 - **Subagent results cost a parent turn.** Each finished subagent wakes its
   parent once, which runs the parent's model.
 - **Replies are TUI dialogs.** Command replies and errors are sent as the RPC
@@ -275,19 +322,22 @@ subagents. The check on child sessions relies on OpenCode's experimental
 ## Example: Asta research skills
 
 [asta-plugins](https://github.com/allenai/asta-plugins) installs about 30 research
-skills. To advertise only the ones a project needs:
+skills. To advertise only the ones a project needs while keeping the rest
+discoverable on demand via `list_additional_skills`:
 
 ```sh
 npx skills add allenai/asta-plugins -g -a opencode
 ```
 
 ```text
-/skill-toggle default hidden
+/skill-toggle default listable
 /skill-toggle enable find-literature semantic-scholar
 ```
 
-The other Asta skills stay callable, for example `@literature-report`. A
-literature search can then run on another model:
+Or use `/skill-toggle default hidden` to exclude the other skills from
+`list_additional_skills` as well. Hidden skills stay callable by exact ID when
+permitted, for example `@literature-report`. A literature search can then run on
+another model:
 
 ```text
 /subagent anthropic/claude-haiku-5-5 Use find-literature to collect recent papers on protein folding

@@ -16,6 +16,10 @@ const PROVIDER = "agent-controls-test"
 const FIXTURES = {
   "project-skill": "Project fixture skill from .opencode/skills",
   "quiet-skill": "Quiet fixture skill hidden by its own frontmatter",
+  "denied-skill": "Denied fixture skill blocked by permission",
+  "release": "Release fixture skill denied by trailing space-star rule",
+  "policy-skill": "Policy fixture skill removed by skill.use policy",
+  "asked-skill": "Asked fixture skill gated by ask permission",
   "global-skill": "Global fixture skill from ~/.agents/skills",
   "plugin-skill": "Plugin fixture skill added by another plugin",
 }
@@ -38,7 +42,7 @@ export async function fakeModels(t) {
     const json = JSON.parse(body || "{}")
     const messages = json.messages ?? []
     const last = messages.at(-1)
-    requests.push({ model: json.model, variant: request.headers["x-variant"], body, messages })
+    requests.push({ model: json.model, variant: request.headers["x-variant"], body, messages, tools: json.tools ?? [] })
     const text = typeof last?.content === "string" ? last.content : (last?.content ?? []).map((part) => part.text ?? "").join("")
     const call = last?.role === "user" ? /CALL (\w+) (\{.*\})\s*$/s.exec(text) : null
     response.writeHead(200, { "content-type": "text/event-stream" })
@@ -81,6 +85,10 @@ export async function verifyNativeRuntime(binary, packageRoot, t) {
   await skillFile(join(home, ".agents", "skills"), "global-skill")
   await skillFile(join(project, ".opencode", "skills"), "project-skill")
   await skillFile(join(project, ".opencode", "skills"), "quiet-skill", "metadata:\n  opencode/autoinvoke: false\n")
+  await skillFile(join(project, ".opencode", "skills"), "denied-skill")
+  await skillFile(join(project, ".opencode", "skills"), "release")
+  await skillFile(join(project, ".opencode", "skills"), "policy-skill")
+  await skillFile(join(project, ".opencode", "skills"), "asked-skill")
   const fixture = join(root, "fixture-plugin")
   await mkdir(fixture)
   await writeFile(join(fixture, "index.js"), `
@@ -112,6 +120,19 @@ export default Plugin.define({
         model("painter", (info) => { info.capabilities.output = ["image"] }),
       ],
     }))
+    await ctx.command.transform((editor) => editor.add({
+      name: "fixture-suppress",
+      description: "Suppress project-skill and update asked-skill via a late transform",
+      async execute() {
+        await ctx.skill.transform((skills) => {
+          skills.update("project-skill", (entry) => { entry.autoinvoke = false })
+          skills.update("asked-skill", (entry) => {
+            entry.name = Skill.Name.make("Asked Renamed")
+            entry.description = "Updated asked fixture description"
+          })
+        })
+      },
+    }))
     await ctx.session.hook("title", (event) => { event.result = "agent-controls test" })
   },
 })
@@ -119,11 +140,20 @@ export default Plugin.define({
   await writeFile(join(project, "opencode.json"), JSON.stringify({
     plugins: [fixture, packageRoot],
     model: `${PROVIDER}/parent`,
-    // A subagent whose own configured model the policy denies.
-    agents: { cheap: { mode: "subagent", description: "Cheap helper", model: `${PROVIDER}/denied` } },
+    // A subagent whose own configured model the policy denies, plus a primary agent denied all skills.
+    agents: {
+      cheap: { mode: "subagent", description: "Cheap helper", model: `${PROVIDER}/denied` },
+      locked: { mode: "primary", description: "No skills allowed", permissions: [{ action: "skill", resource: "*", effect: "deny" }] },
+    },
     permissions: [
       { action: "subagent_model", resource: `${PROVIDER}/denied*`, effect: "deny" },
       { action: "subagent_model", resource: `${PROVIDER}/asked*`, effect: "ask" },
+      { action: "skill", resource: "denied-skill", effect: "deny" },
+      { action: "skill", resource: "release *", effect: "deny" },
+      { action: "skill", resource: "asked-skill", effect: "ask" },
+    ],
+    policies: [
+      { action: "skill.use", resource: "policy-skill", effect: "deny" },
     ],
   }))
 
@@ -167,11 +197,15 @@ export default Plugin.define({
   const sessions = async () => (await request(`/api/session?${location}`)).data
   const fixtures = async () => Object.fromEntries((await skills()).filter((skill) => skill.id in FIXTURES).map((skill) => [skill.id, skill.autoinvoke !== false]))
 
-  // Skill directories load after the server starts listening.
-  await until(async () => Object.keys(await fixtures()).length === 4, "the fixture skills", logs)
-  assert.deepEqual(await fixtures(), { "global-skill": true, "plugin-skill": true, "project-skill": true, "quiet-skill": false }, "no project file leaves every skill as it is")
+  // Skill directories load after the server starts listening (`policy-skill` is removed by skill.use policy).
+  await until(async () => Object.keys(await fixtures()).length === 7, "the fixture skills", logs)
+  assert.deepEqual(
+    await fixtures(),
+    { "asked-skill": true, "denied-skill": true, "global-skill": true, "plugin-skill": true, "project-skill": true, "quiet-skill": false, "release": true },
+    "no project file leaves every permitted skill as it is and policy-skill stays absent",
+  )
 
-  const newSession = async () => (await request("/api/session", { title: "agent-controls test", location: { directory: project } })).data
+  const newSession = async (extra = {}) => (await request("/api/session", { title: "agent-controls test", location: { directory: project }, ...extra })).data
   const session = await newSession()
 
   const events = new AbortController()
@@ -205,13 +239,33 @@ export default Plugin.define({
     return nextStatus()
   }
   const toggle = async (text, ok) => (await command("skill-toggle", text, { ok })).text
-  // A fresh session's request carries only the current skill catalog.
-  async function advertisedInRequest() {
-    const fresh = await newSession()
+  // A fresh session's request carries only the current skill catalog and tool snapshot.
+  async function inspectRequest(extraSession = {}) {
+    const fresh = await newSession(extraSession)
     const nonce = `NONCE_${randomBytes(4).toString("hex")}`
     await request(`/api/session/${fresh.id}/prompt`, { text: `Report the request ${nonce}.` })
     const seen = await until(() => fake.requests.find((entry) => entry.body.includes(nonce)), "the prompt's model request", logs)
-    return Object.keys(FIXTURES).filter((id) => seen.body.includes(FIXTURES[id])).sort()
+    return {
+      advertised: Object.keys(FIXTURES).filter((id) => seen.body.includes(FIXTURES[id])).sort(),
+      tools: seen.tools,
+    }
+  }
+  const advertisedInRequest = async () => (await inspectRequest()).advertised
+
+  async function invokeDiscoveryTool(input = {}, extraSession = {}) {
+    const fresh = await newSession(extraSession)
+    const nonce = `DISC_${randomBytes(4).toString("hex")}`
+    await request(`/api/session/${fresh.id}/prompt`, { text: `${nonce}\nCALL list_additional_skills ${JSON.stringify(input)}` })
+    const seen = await until(
+      () => fake.requests.find((entry) => entry.body.includes(nonce) && entry.messages.some((message) => message.role === "tool")),
+      "the discovery tool result",
+      logs,
+    )
+    const toolMessage = [...seen.messages].reverse().find((message) => message.role === "tool")
+    const content = typeof toolMessage?.content === "string"
+      ? toolMessage.content
+      : (toolMessage?.content ?? []).map((part) => part.text ?? "").join("")
+    return { content, tools: seen.tools }
   }
 
   await t.test("/skill-toggle hides and shows skills from every source", async () => {
@@ -219,26 +273,109 @@ export default Plugin.define({
     assert.match(listed, /^advertised\tproject-skill\tnative$/m)
     assert.match(listed, /^hidden\tquiet-skill\tnative$/m)
     assert.deepEqual((await request(`/api/session/${session.id}/context`)).data, [], "commands must not start a model turn or queue input")
-    assert.deepEqual(await advertisedInRequest(), ["global-skill", "plugin-skill", "project-skill"])
+    const initial = await inspectRequest()
+    assert.deepEqual(initial.advertised, ["asked-skill", "global-skill", "plugin-skill", "project-skill"], "denied-skill is hidden natively by OpenCode permissions")
+    assert.equal(initial.tools.some((tool) => tool.function?.name === "list_additional_skills"), false, "tool absent when no listable candidates exist")
 
     // Every source is hidden, including skill directories that register after plugins load.
-    assert.match(await toggle("default hidden"), /^Skill toggle: 0\/\d+ skills advertised.*\nDefault: hidden \(project file\)/)
+    assert.match(await toggle("default hidden"), /^Skill toggle: 0\/\d+ registry-advertised, 0 listable; .*\nDefault: hidden \(project file\)/)
     assert.ok((await skills()).every((skill) => skill.autoinvoke === false), JSON.stringify(await skills()))
-    assert.deepEqual(await advertisedInRequest(), [])
+    const hiddenReq = await inspectRequest()
+    assert.deepEqual(hiddenReq.advertised, [])
+    assert.equal(hiddenReq.tools.some((tool) => tool.function?.name === "list_additional_skills"), false)
 
-    assert.match(await toggle("enable quiet-skill global-skill"), /^Skill toggle: 2\/\d+ skills advertised/)
-    assert.deepEqual(await fixtures(), { "global-skill": true, "plugin-skill": false, "project-skill": false, "quiet-skill": true })
+    assert.match(await toggle("enable quiet-skill global-skill"), /^Skill toggle: 2\/\d+ registry-advertised, 0 listable/)
+    assert.deepEqual(await fixtures(), { "asked-skill": false, "denied-skill": false, "global-skill": true, "plugin-skill": false, "project-skill": false, "quiet-skill": true, "release": false })
     assert.deepEqual(await advertisedInRequest(), ["global-skill", "quiet-skill"])
     assert.match(await toggle("enable not-installed", false), /Unknown skill: not-installed/)
+    assert.match(await toggle("listable not-installed", false), /Unknown skill: not-installed/)
 
     // Outside edits apply at the next prompt.
     await writeFile(join(project, ".opencode", "agent-controls.json"), '{"skills": {"disabled": ["project-skill"]}}\n')
-    assert.deepEqual(await advertisedInRequest(), ["global-skill", "plugin-skill"])
-    assert.deepEqual(await fixtures(), { "global-skill": true, "plugin-skill": true, "project-skill": false, "quiet-skill": false })
+    assert.deepEqual(await advertisedInRequest(), ["asked-skill", "global-skill", "plugin-skill"])
+    assert.deepEqual(await fixtures(), { "asked-skill": true, "denied-skill": true, "global-skill": true, "plugin-skill": true, "project-skill": false, "quiet-skill": false, "release": true })
 
     // Hidden skills remain callable by exact ID.
     await request(`/api/experimental/session/${session.id}/skill`, { id: "project-skill", resume: false })
     assert.match(JSON.stringify(await request(`/api/session/${session.id}/context`)), /# project-skill body/)
+  })
+
+  await t.test("list_additional_skills dynamically registers, filters by query, and enforces permissions", async () => {
+    await toggle("reset")
+    await toggle("default listable")
+    await toggle("enable global-skill")
+    await toggle("disable plugin-skill")
+    const afterListable = await toggle("list")
+    assert.match(afterListable, /^advertised\tglobal-skill\tenabled$/m)
+    assert.match(afterListable, /^listable\tproject-skill\tdefault$/m)
+    assert.match(afterListable, /^hidden\tplugin-skill\tdisabled$/m)
+    assert.match(afterListable, /^hidden\tquiet-skill\tnative$/m)
+
+    // Tool appears in actual model request with the expected direct JSON schema.
+    const reqWithTool = await inspectRequest()
+    assert.deepEqual(reqWithTool.advertised, ["global-skill"])
+    const toolDef = reqWithTool.tools.find((tool) => tool.function?.name === "list_additional_skills")
+    assert.ok(toolDef, "list_additional_skills is exposed in model request tools")
+    assert.equal(toolDef.function.parameters?.type, "object")
+    assert.equal(toolDef.function.parameters?.properties?.query?.type, "string")
+    assert.equal(toolDef.function.parameters?.additionalProperties, false)
+
+    // Implicitly quiet skill is excluded under default listable; asked-skill is included without prompting;
+    // denied-skill, trailing space-star denied `release`, and skill.use policy-denied `policy-skill` are hidden.
+    const baseCall = await invokeDiscoveryTool({})
+    assert.match(baseCall.content, /- project-skill: Project fixture skill from \.opencode\/skills/)
+    assert.match(baseCall.content, /- asked-skill: Asked fixture skill gated by ask permission/)
+    assert.doesNotMatch(baseCall.content, /global-skill/, "enabled skill excluded")
+    assert.doesNotMatch(baseCall.content, /plugin-skill/, "disabled skill excluded")
+    assert.doesNotMatch(baseCall.content, /quiet-skill/, "implicitly quiet skill excluded")
+    assert.doesNotMatch(baseCall.content, /denied-skill|Denied fixture skill/, "permission-denied metadata absent")
+    assert.doesNotMatch(baseCall.content, /release|Release fixture skill/, "trailing space-star denied skill metadata absent")
+    assert.doesNotMatch(baseCall.content, /policy-skill|Policy fixture skill/, "policy-denied skill absent")
+    assert.deepEqual((await request(`/api/permission/request?${location}`)).data, [], "listing ask-gated skill never creates a permission request")
+
+    // Explicitly listable quiet-skill is returned; explicitly listable denied-skill and release are STILL hidden.
+    await toggle("listable quiet-skill denied-skill release")
+    const withQuiet = await invokeDiscoveryTool({})
+    assert.match(withQuiet.content, /- quiet-skill: Quiet fixture skill hidden by its own frontmatter/)
+    assert.doesNotMatch(withQuiet.content, /denied-skill|Denied fixture skill/)
+    assert.doesNotMatch(withQuiet.content, /release|Release fixture skill/)
+
+    // Query filtering works and querying denied skills (exact and trailing space-star) returns generic no-match.
+    const queryQuiet = await invokeDiscoveryTool({ query: "quiet frontmatter" })
+    assert.match(queryQuiet.content, /- quiet-skill:/)
+    assert.doesNotMatch(queryQuiet.content, /project-skill|asked-skill/)
+    const queryDenied = await invokeDiscoveryTool({ query: "denied-skill" })
+    assert.equal(queryDenied.content, "No additional skills match that query.")
+    const queryRelease = await invokeDiscoveryTool({ query: "release" })
+    assert.equal(queryRelease.content, "No additional skills match that query.")
+
+    // Agent denied all skills receives generic empty result while tool remains registered location-wide.
+    const lockedCall = await invokeDiscoveryTool({}, { agent: "locked" })
+    assert.equal(lockedCall.content, "No additional skills are available.")
+
+    // Session permission overrides filter per session without affecting other sessions.
+    const overrideCall = await invokeDiscoveryTool({}, {
+      permissions: [
+        { action: "skill", resource: "denied-skill", effect: "allow" },
+        { action: "skill", resource: "project-skill", effect: "deny" },
+      ],
+    })
+    assert.match(overrideCall.content, /- denied-skill: Denied fixture skill blocked by permission/)
+    assert.doesNotMatch(overrideCall.content, /project-skill/)
+
+    // Live source suppression (same final autoinvoke=false flag!) and metadata replacement reconcile in real OpenCode.
+    const suppressResponse = await call(`/api/session/${session.id}/command`, { name: "fixture-suppress", text: "" })
+    assert.ok(suppressResponse.ok, `fixture-suppress failed: ${suppressResponse.status}`)
+    const afterSuppress = await invokeDiscoveryTool({})
+    assert.doesNotMatch(afterSuppress.content, /project-skill/, "live-suppressed skill stops being implicitly listable")
+    assert.match(afterSuppress.content, /- asked-skill \(Asked Renamed\): Updated asked fixture description/, "live metadata replacement is reflected")
+
+    // External file edit removing all listable candidates unregisters the tool on the next admitted user prompt.
+    await writeFile(join(project, ".opencode", "agent-controls.json"), '{"skills": {"default": "hidden", "enabled": ["global-skill"]}}\n')
+    const afterExternalEdit = await inspectRequest()
+    assert.deepEqual(afterExternalEdit.advertised, ["global-skill"])
+    assert.equal(afterExternalEdit.tools.some((tool) => tool.function?.name === "list_additional_skills"), false, "tool disappears after external edit removes candidates")
+    await toggle("reset")
   })
 
   const subagentCall = (input) => `CALL subagent ${JSON.stringify({ description: "scripted", ...input })}`

@@ -43,11 +43,12 @@ test("terminal and plugin writers in separate queues lose no update", { timeout:
   const ids = Array.from({ length: 8 }, (_, index) => `skill-${index}`)
   await Promise.all([
     ...ids.map((id) => execute(process.execPath, [cli, "--project", dir, "skills", "enable", id])),
+    execute(process.execPath, [cli, "--project", dir, "skills", "listable", "extra-listable"]),
     first.command("skill-toggle", "disable alpha"),
     second.command("skill-toggle", "enable quiet"),
   ])
   const saved = JSON.parse(await readFile(selectionPath(dir), "utf8")).skills
-  assert.deepEqual(saved, { enabled: [...ids, "quiet"].sort(), disabled: ["alpha"] })
+  assert.deepEqual(saved, { enabled: [...ids, "quiet"].sort(), listable: ["extra-listable"], disabled: ["alpha"] })
 })
 
 test("a live lock makes writers wait, then fail with a clear message", async (t) => {
